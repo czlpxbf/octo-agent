@@ -1,0 +1,121 @@
+name: Build
+
+# Fork build: builds the octo CLI (with the embedded web UI and ripgrep) for
+# Linux, Windows and macOS and uploads downloadable binaries as workflow
+# artifacts. Triggers on every push to main and on demand. Unlike release.yml
+# (tag-driven, goreleaser publishes to the upstream repo), this needs no
+# secrets and publishes nothing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-windows:
+    name: octo (${{ matrix.asset }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            asset: octo-linux-amd64
+          - goos: windows
+            goarch: amd64
+            asset: octo-windows-amd64.exe
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25'
+          cache: true
+
+      - name: Build octo
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+          OUTPUT: ${{ matrix.asset }}
+        run: |
+          make rg-embed
+          version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/version/version.go)"
+          commit="$(git rev-parse --short HEAD)"
+          go build -trimpath -tags embedrg \
+            -ldflags="-s -w -X github.com/open-octo/octo-agent/internal/version.Version=${version}-dev -X github.com/open-octo/octo-agent/internal/version.Commit=${commit} -X github.com/open-octo/octo-agent/internal/tools/rgembed.version=15.1.0" \
+            -o "$OUTPUT" ./cmd/octo
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  darwin:
+    name: octo (darwin-${{ matrix.goarch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25'
+          cache: true
+
+      - name: Build octo
+        env:
+          GOOS: darwin
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '1'
+          CGO_CFLAGS: -mmacosx-version-min=12.0
+          CGO_LDFLAGS: -mmacosx-version-min=12.0
+          OUTPUT: octo-darwin-${{ matrix.goarch }}
+        run: |
+          make rg-embed
+          version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/version/version.go)"
+          commit="$(git rev-parse --short HEAD)"
+          go build -trimpath -tags embedrg \
+            -ldflags="-s -w -X github.com/open-octo/octo-agent/internal/version.Version=${version}-dev -X github.com/open-octo/octo-agent/internal/version.Commit=${commit} -X github.com/open-octo/octo-agent/internal/tools/rgembed.version=15.1.0" \
+            -o "$OUTPUT" ./cmd/octo
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: octo-darwin-${{ matrix.goarch }}
+          path: octo-darwin-${{ matrix.goarch }}
+          if-no-files-found: error
