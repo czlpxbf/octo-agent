@@ -80,3 +80,54 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
           if-no-files-found: error
+
+  windows-desktop:
+    name: octo-desktop (windows-amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25'
+          cache-dependency-path: cmd/octo-desktop/go.sum
+
+      - name: Embed ripgrep
+        shell: pwsh
+        run: pwsh scripts/embed-rg-windows.ps1 -Arch amd64
+
+      - name: Generate Windows icon resource
+        shell: pwsh
+        working-directory: cmd/octo-desktop
+        run: go run ./build/windows/generate-syso amd64 build/windows/icon.ico build/wails.exe.manifest
+
+      - name: Build desktop app
+        shell: pwsh
+        working-directory: cmd/octo-desktop
+        env:
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          $base = (Select-String -Path ../../internal/version/version.go -Pattern '^var Version = "(.+)"').Matches[0].Groups[1].Value
+          $version = "$base-dev"
+          $commit = git rev-parse --short HEAD
+          $pkg = "github.com/open-octo/octo-agent/internal/version"
+          go build -tags embedrg -ldflags "-H windowsgui -X $pkg.Version=$version -X $pkg.Commit=$commit" -o ..\..\octo-desktop-windows-amd64.exe .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: octo-desktop-windows-amd64
+          path: octo-desktop-windows-amd64.exe
+          if-no-files-found: error
